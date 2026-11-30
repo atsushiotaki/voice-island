@@ -24,7 +24,7 @@ body{
   -webkit-font-smoothing:antialiased;
   -webkit-user-select:none;user-select:none;
 }
-canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 
 .hud{
   position:absolute;left:0;right:0;bottom:0;
@@ -84,7 +84,7 @@ button:focus-visible{outline:2px solid var(--glow);outline-offset:3px}
     <button class="main" id="bMic">マイクで始める</button>
     <button id="bHold">マイクなしで試す</button>
   </div>
-  <div class="note" id="note">マイクなしの場合：長押しが声、短く叩くと鋭い音の代わりになります。</div>
+  <div class="note" id="note">ドラッグで島を回せます。マイクなしの場合：長押しが声、短く叩くと鋭い音の代わりになります。</div>
 </div>
 
 <script>
@@ -241,8 +241,32 @@ function startMic(){
 }
 function down(){ if(!started) return; held=true; holdStart=performance.now(); }
 function up(){ if(!held) return; held=false; if(performance.now()-holdStart<200) tapPulse=1; }
-cv.addEventListener('pointerdown',function(e){e.preventDefault();down()});
-window.addEventListener('pointerup',up);window.addEventListener('pointercancel',up);
+/* 掴んで回す: ドラッグで視点、ピンチとホイールで距離。動かさない長押しだけが「声」になる */
+var yaw=0, pit=0, vyaw=0, vpit=0, zoomK=1, dragging=false, pts={}, pinch0=0, zoom0=1;
+function npts(){ return Object.keys(pts).length; }
+function pdist(){ var k=Object.keys(pts), a=pts[k[0]], b=pts[k[1]]; return Math.hypot(a.x-b.x,a.y-b.y); }
+cv.addEventListener('pointerdown',function(e){
+  e.preventDefault(); if(!started) return;
+  try{ cv.setPointerCapture(e.pointerId); }catch(_){}
+  pts[e.pointerId]={x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY};
+  if(npts()===1){ dragging=false; vyaw=vpit=0; if(!micOn) down(); }
+  else { dragging=true; held=false; pinch0=pdist(); zoom0=zoomK; }
+});
+cv.addEventListener('pointermove',function(e){
+  var p=pts[e.pointerId]; if(!p) return;
+  var dx=e.clientX-p.x, dy=e.clientY-p.y; p.x=e.clientX; p.y=e.clientY;
+  if(npts()>=2){ if(pinch0>0) zoomK=Math.min(1.9,Math.max(0.45,zoom0*pinch0/Math.max(20,pdist()))); return; }
+  if(!dragging && Math.hypot(p.x-p.sx,p.y-p.sy)>8){ dragging=true; held=false; cv.style.cursor='grabbing'; }
+  if(dragging){ var k=4.2/Math.max(320,cv.clientHeight);
+    yaw+=dx*k; pit=Math.min(1.25,Math.max(-0.7,pit+dy*k)); vyaw=dx*k*60*0.22; vpit=dy*k*60*0.22; }
+});
+function pend(e){
+  if(!pts[e.pointerId]) return; delete pts[e.pointerId];
+  if(npts()===0){ if(!dragging) up(); else held=false; dragging=false; cv.style.cursor='grab'; }
+}
+cv.addEventListener('pointerup',pend);cv.addEventListener('pointercancel',pend);
+cv.addEventListener('wheel',function(e){ if(!started) return; e.preventDefault();
+  zoomK=Math.min(1.9,Math.max(0.45,zoomK*Math.exp(e.deltaY*0.0012))); },{passive:false});
 window.addEventListener('keydown',function(e){ if(e.code==='Space'&&!e.repeat&&started){e.preventDefault();down();} });
 window.addEventListener('keyup',function(e){ if(e.code==='Space') up(); });
 
@@ -329,8 +353,11 @@ function frame(now){
   orb+=dt*k*(0.05+0.30*c+0.55*agit*c+0.10*pulse+0.35*retE);
   var rad=19+c*13-1.6*pulse*(1-c), asp=W/H;
   if(asp<1) rad*=1.0+(1/asp-1)*0.75;
+  rad*=zoomK;
+  if(!dragging){ yaw+=vyaw*dt; pit=Math.min(1.25,Math.max(-0.7,pit+vpit*dt)); vyaw*=Math.exp(-dt*3); vpit*=Math.exp(-dt*3); }
+  var oo=orb+yaw, hr=rad*Math.cos(pit);
   var trem=Math.max(0,(grow-0.75)*4)*0.06, sk=(shake*0.9+trem)*k;
-  var eye=[Math.cos(orb)*rad+(Math.random()-0.5)*sk, 3.6+c*5.2+(Math.random()-0.5)*sk, Math.sin(orb)*rad+(Math.random()-0.5)*sk];
+  var eye=[Math.cos(oo)*hr+(Math.random()-0.5)*sk, 3.6+c*5.2+rad*Math.sin(pit)+(Math.random()-0.5)*sk, Math.sin(oo)*hr+(Math.random()-0.5)*sk];
   var ctr=[(Math.random()-0.5)*sk*0.5, -0.6+c*3.8+3.5*retE-2.3*gateK+(Math.random()-0.5)*sk*0.5, 0];
   gateK+=((started?0:1)-gateK)*Math.min(1,dt*1.6);
   var vp=mul(persp(0.66+0.12*burst+0.24*retE-0.04*pulse*(1-c),asp,0.5,300),look(eye,ctr));
@@ -370,7 +397,7 @@ requestAnimationFrame(frame);
 /* ---- 入口 ---- */
 function begin(){ started=true; $('gate').hidden=true; $('hud').hidden=false; }
 $('bHold').addEventListener('click',begin);
-var HOLD='長押しが声、短く叩くと鋭い音の代わりになります。';
+var HOLD='長押しが声、短く叩くと鋭い音の代わりになります。ドラッグで回せます。';
 /* 埋め込み表示ではマイクが禁止されている。使えない入口は最初から出さない */
 var embedded=false; try{ embedded=window.self!==window.top; }catch(e){ embedded=true; }
 var pol=document.featurePolicy||document.permissionsPolicy, micBlocked=false;
@@ -399,7 +426,7 @@ $('bMic').addEventListener('click',function(){
   });
 });
 /* 確認用: 状態を外から読めるようにする */
-window.__vi={get:function(){return {mode:mode,charge:charge,collapse:collapse,calm:calm,level:level,NI:NI,retP:retP}}};
+window.__vi={get:function(){return {mode:mode,charge:charge,collapse:collapse,calm:calm,level:level,NI:NI,retP:retP,yaw:yaw,pit:pit,zoom:zoomK}}};
 })();
 </script>
 
