@@ -1,0 +1,406 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>body{margin:0}[hidden]{display:none!important}</style></head><body>
+<title>VoiceIsland</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Shippori+Mincho+B1:wght@400;600&family=Zen+Kaku+Gothic+New:wght@400;500&display=swap">
+<style>
+/* layout: 画面いっぱいの闇に島がひとつ。文字は左下に一行だけ、開始前だけ中央に題と入口 */
+:root{
+  color-scheme:dark;
+  --bg:#000000;
+  --ink:#ece9f4;
+  --dim:#9692ab;
+  --faint:#5a5670;
+  --line:#2a2638;
+  --glow:#9adcff;
+  --ember:#ff5fa0;
+  --serif:"Shippori Mincho B1","Hiragino Mincho ProN","Yu Mincho",serif;
+  --sans:"Zen Kaku Gothic New","Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif;
+}
+html,body{height:100%}
+body{
+  background:var(--bg);color:var(--ink);
+  font-family:var(--sans);font-size:14px;line-height:1.8;
+  overflow:hidden;position:relative;
+  -webkit-font-smoothing:antialiased;
+  -webkit-user-select:none;user-select:none;
+}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+
+.hud{
+  position:absolute;left:0;right:0;bottom:0;
+  padding-block:0 calc(28px + env(safe-area-inset-bottom, 0px));
+  padding-left:max(24px, env(safe-area-inset-left, 0px));
+  padding-right:max(24px, env(safe-area-inset-right, 0px));
+  pointer-events:none;
+  display:flex;flex-direction:column;gap:10px;max-width:520px;
+}
+.state{font-family:var(--serif);font-weight:600;font-size:1.5rem;letter-spacing:.3em;line-height:1.3}
+.hint{color:var(--dim);font-size:.86rem;letter-spacing:.06em;min-height:1.8em}
+.meter{display:flex;align-items:center;gap:12px}
+.meter .name{color:var(--faint);font-size:.72rem;letter-spacing:.14em;width:4.2em;flex:none}
+.track{flex:1;height:1px;background:var(--line);position:relative;min-width:0}
+.fill{position:absolute;left:0;top:-1px;height:3px;width:0;background:var(--ember)}
+.fill.calm{background:var(--glow)}
+.voice{width:7px;height:7px;border-radius:50%;background:var(--ink);opacity:.25;flex:none;transform-origin:center}
+
+.gate{
+  position:absolute;inset:0;
+  display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:14px;
+  padding-block:0 calc(64px + env(safe-area-inset-bottom, 0px));
+  padding-left:max(24px, env(safe-area-inset-left, 0px));
+  padding-right:max(24px, env(safe-area-inset-right, 0px));
+  text-align:center;
+  background:linear-gradient(to top, rgba(0,0,0,.82), rgba(0,0,0,0) 62%);
+}
+.gate h1{font-family:var(--serif);font-weight:600;font-size:clamp(1.8rem,6vw,2.8rem);letter-spacing:.2em;line-height:1.3;text-wrap:balance}
+.gate p{color:var(--dim);font-size:.88rem;max-width:30em;letter-spacing:.04em}
+.gate .row{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin-top:8px}
+button{
+  font:inherit;color:var(--ink);background:none;cursor:pointer;
+  border:1px solid var(--dim);padding:.7em 1.6em;letter-spacing:.12em;font-size:.88rem;
+}
+button.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:hover{border-color:var(--ink)}
+button:focus-visible{outline:2px solid var(--glow);outline-offset:3px}
+.note{color:var(--faint);font-size:.76rem;min-height:1.6em}
+</style>
+
+<canvas id="c" aria-label="声に反応する粒子の島"></canvas>
+
+<div class="hud" id="hud" hidden>
+  <div class="state" id="state">育つ</div>
+  <div class="hint" id="hint"></div>
+  <div class="meter">
+    <span class="name" id="mname">島</span>
+    <span class="track"><span class="fill" id="fill"></span></span>
+    <span class="voice" id="voice"></span>
+  </div>
+</div>
+
+<div class="gate" id="gate">
+  <h1>VoiceIsland</h1>
+  <p>声を出しつづけると島が育ち、鋭い音で砕け散ります。砕けた島を還すのは、沈黙だけです。</p>
+  <div class="row">
+    <button class="main" id="bMic">マイクで始める</button>
+    <button id="bHold">マイクなしで試す</button>
+  </div>
+  <div class="note" id="note">マイクなしの場合：長押しが声、短く叩くと鋭い音の代わりになります。</div>
+</div>
+
+<script>
+(function(){
+"use strict";
+var cv=document.getElementById('c');
+var gl=cv.getContext('webgl',{antialias:false,alpha:false,premultipliedAlpha:false,preserveDrawingBuffer:true});
+var $=function(id){return document.getElementById(id)};
+if(!gl){ $('note').textContent='このブラウザでは WebGL が使えないため、表示できません。'; return; }
+
+var VS=[
+'attribute vec3 aPos; attribute float aUp; attribute vec2 aSeed;',
+'uniform mat4 uVP; uniform float uTime,uGrow,uPulse,uCollapse,uSpin,uAgit,uPx,uDust,uBurst,uFlash,uRet,uRSpin;',
+'varying vec3 vCol; varying float vA;',
+'void main(){',
+'  vec3 h=aPos*7.0; vec3 p; float size; ',
+'  if(uDust>0.5){',
+'    float a=uSpin*0.22+uRSpin*0.12+uTime*0.004; float cs=cos(a), sn=sin(a);',
+'    p=vec3(h.x*cs-h.z*sn, h.y+sin(uTime*0.2+aSeed.x*50.0)*0.15, h.x*sn+h.z*cs);',
+'    p+=normalize(p)*uBurst*(2.0+5.0*aSeed.x);',
+'    float tw=0.55+0.45*sin(uTime*(0.6+aSeed.y*1.6)+aSeed.x*90.0);',
+'    vCol=mix(vec3(0.75,0.85,1.0),vec3(1.0,0.86,0.94),aSeed.y);',
+'    vA=(0.25+0.6*aSeed.x*aSeed.x)*tw*(1.0+0.9*uPulse+0.8*uAgit+2.0*uFlash); size=(0.05+0.12*aSeed.y*aSeed.y)*(1.0+uFlash);',
+'  }else{',
+'    float top=smoothstep(-0.3,1.2,h.y);',
+'    float rad0=length(h.xz);',
+'    vec3 q=h; q.xz*=mix(0.78,1.08,uGrow);',
+'    float wave=sin(rad0*1.6-uTime*7.0)*uPulse;',                       /* 声の波紋が中心から外へ走る */
+'    q.y = h.y>0.0 ? h.y*mix(0.3,1.75,uGrow) + top*(uPulse*(0.5+1.3*aSeed.x)+wave*0.45) : h.y*mix(0.8,1.05,uGrow)-wave*0.15;',
+'    q.xz*=1.0+0.05*wave;',
+'    q.y+=0.03*sin(uTime*1.3+aSeed.y*40.0);',
+'    float trem=smoothstep(0.75,1.0,uGrow);',                            /* 育ちきると震える */
+'    q+=trem*0.09*vec3(sin(uTime*37.0+aSeed.x*200.0),sin(uTime*43.0+aSeed.y*200.0),sin(uTime*31.0+aSeed.x*90.0));',
+'    float ember=step(0.86,aSeed.y)*top;',                                /* 火の粉: 声で峰から噴き上がる */
+'    float ph=fract(uTime*(0.35+aSeed.x*0.6)+aSeed.x*17.0);',
+'    q.y+=ember*ph*ph*(1.0+7.0*uPulse+2.0*uGrow)*(0.3+uGrow);',
+'    q.xz+=ember*ph*vec2(sin(aSeed.x*80.0),cos(aSeed.x*80.0))*0.6*(uPulse+0.2);',
+'    float c=clamp((uCollapse-aSeed.x*0.3)/0.7,0.0,1.0); c=c*c*(3.0-2.0*c);',
+'    float lift=fract(aSeed.y+uTime*(0.05+0.10*aSeed.x)*(1.0+2.5*uAgit));',  /* 竜巻: 漏斗を昇りつづける */
+'    float fr=0.8+lift*lift*(7.0+6.0*uAgit)+aSeed.x*1.6;',
+'    float ang=atan(h.z,h.x)+uSpin*(0.6+aSeed.x)*(5.0/(1.5+fr))+lift*9.0;',
+'    vec3 v=vec3(cos(ang)*fr, -3.5+lift*13.0, sin(ang)*fr);',
+'    vec3 jit=vec3(sin(aSeed.x*311.0+uTime*3.1),sin(aSeed.y*173.0+uTime*2.7),sin(aSeed.x*97.0+aSeed.y*59.0+uTime*3.4));',
+'    v+=jit*uAgit*2.2;',
+'    float sw=c*c*3.5*(0.4+aSeed.x); float cs=cos(sw), sn=sin(sw);',       /* 螺旋を描いてほどける */
+'    vec3 q2=vec3(q.x*cs-q.z*sn,q.y,q.x*sn+q.z*cs);',
+'    p=mix(q2,v,c);',
+'    float s2=fract(aSeed.x*7.31), s3=fract(aSeed.y*5.17+aSeed.x*3.3);',     /* 還る: 画面の手前と頭上まで広がる大渦 */
+'    float gr=3.0+31.0*pow(aSeed.y,0.8);',                                   /* 5本の腕が外へ上へ巻き上がる渦。腕ごとまとまって回る */
+'    float ga=floor(s3*5.0)*1.2566+gr*0.17+uRSpin*(1.15-0.014*gr)+(s2-0.5)*(0.25+0.5*s2);',
+'    vec3 G=vec3(cos(ga)*gr, -7.0+gr*0.95+(fract(aSeed.x*13.7)-0.5)*4.0, sin(ga)*gr);',
+'    float gw=uRet*(0.6+0.4*s3);',
+'    p=mix(p,G,gw);',
+'    p+=normalize(h+vec3(0.0,1.2,0.0))*uBurst*(4.0+14.0*aSeed.y*aSeed.y);', /* 崩壊の瞬間、外へ吹き飛ぶ */
+'    float hh=clamp(h.y/1.83,0.0,1.0);',
+'    vec3 low=vec3(0.16,0.12,0.42), mid=vec3(1.0,0.22,0.60), high=vec3(1.0,0.80,0.92);',
+'    vec3 col=mix(mid,high,smoothstep(0.35,1.0,hh));',
+'    col=mix(low,col,smoothstep(-0.15,0.5,aUp)*smoothstep(-0.6,0.25,h.y));',
+'    col=mix(col,vec3(1.0,0.95,0.85),ember*ph);',
+'    vec3 vcol=mix(vec3(1.0,0.25,0.62),vec3(1.0,0.90,0.97),lift);',
+'    vcol=mix(vcol,vec3(0.45,0.85,1.0),uAgit*0.7*aSeed.x);',
+'    col=mix(col,vcol,c); col=mix(col,mix(vec3(0.55,0.85,1.0),vec3(1.0,0.92,0.97),s2),gw*0.8)+vec3(uFlash);',
+'    float ends=smoothstep(0.0,0.08,lift)*(1.0-smoothstep(0.85,1.0,lift));',
+'    vCol=col;',
+'    vA=mix(0.34,0.5,c)*(0.6+0.4*aSeed.y)*(0.8+0.7*uPulse*top)*mix(1.0,ends,c*(1.0-gw))*(1.0-0.25*gw)*mix(1.0,1.0-ph*0.8,ember*(1.0-c))*(1.0+2.0*uFlash);',
+'    size=mix(0.055,0.085,c)*(0.7+0.6*aSeed.x)*(1.0+0.8*uFlash+0.6*ember*uPulse);',
+'  }',
+'  gl_Position=uVP*vec4(p,1.0);',
+'  gl_PointSize=clamp(uPx*size/max(gl_Position.w,0.05),1.0,uPx*0.045);',
+'}'].join('\n');
+var FS=[
+'precision mediump float; varying vec3 vCol; varying float vA;',
+'void main(){ vec2 d=gl_PointCoord-0.5; float r=dot(d,d)*4.0; if(r>1.0) discard;',
+'  float a=exp(-r*3.2)*vA; gl_FragColor=vec4(vCol*a,1.0); }'].join('\n');
+
+function sh(t,s){var o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);
+  if(!gl.getShaderParameter(o,gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(o)); return o;}
+var pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,VS));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,FS));
+gl.linkProgram(pr);gl.useProgram(pr);
+var A={pos:gl.getAttribLocation(pr,'aPos'),up:gl.getAttribLocation(pr,'aUp'),seed:gl.getAttribLocation(pr,'aSeed')};
+var U={};['uVP','uTime','uGrow','uPulse','uCollapse','uSpin','uAgit','uPx','uDust','uBurst','uFlash','uRet','uRSpin'].forEach(function(n){U[n]=gl.getUniformLocation(pr,n)});
+gl.disable(gl.DEPTH_TEST);gl.enable(gl.BLEND);
+/* 残像用: 毎フレーム、黒を薄く重ねて前の光を尾にする */
+var pq=gl.createProgram();
+gl.attachShader(pq,sh(gl.VERTEX_SHADER,'attribute vec2 aQ; void main(){ gl_Position=vec4(aQ,0.0,1.0); }'));
+gl.attachShader(pq,sh(gl.FRAGMENT_SHADER,'precision mediump float; uniform vec4 uC; void main(){ gl_FragColor=uC; }'));
+gl.bindAttribLocation(pq,0,'aQ');gl.linkProgram(pq);
+var uQC=gl.getUniformLocation(pq,'uC'), bQ=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,bQ);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+
+function rnd(seed){var s=seed;return function(){s=(s*1664525+1013904223)>>>0;return s/4294967296}}
+
+/* 塵（星）: 島のまわりの殻に散らす */
+var ND=5200, dPos=new Float32Array(ND*3), dSeed=new Float32Array(ND*2), R=rnd(11);
+for(var i=0;i<ND;i++){
+  var u=R()*2-1, th=R()*6.2832, rr=(6+Math.pow(R(),0.7)*20)/7, s=Math.sqrt(1-u*u);
+  dPos[i*3]=s*Math.cos(th)*rr; dPos[i*3+1]=u*rr*0.75+0.25; dPos[i*3+2]=s*Math.sin(th)*rr;
+  dSeed[i*2]=R(); dSeed[i*2+1]=R();
+}
+var bDP=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bDP);gl.bufferData(gl.ARRAY_BUFFER,dPos,gl.STATIC_DRAW);
+var bDS=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bDS);gl.bufferData(gl.ARRAY_BUFFER,dSeed,gl.STATIC_DRAW);
+
+/* 島: Houdini から書き出した形の表面に撒いた点（int16 x,y,z,上向き度） */
+var NI=0, bIP=gl.createBuffer(), bIS=gl.createBuffer();
+fetch('points.txt').then(function(r){ if(!r.ok) throw new Error(r.status); return r.text(); }).then(function(b64){
+  var bin=atob(b64.trim()), u8=new Uint8Array(bin.length); for(var k=0;k<bin.length;k++) u8[k]=bin.charCodeAt(k);
+  var buf=u8.buffer;
+  var n=buf.byteLength/8, seed=new Float32Array(n*2), Q=rnd(5);
+  for(var i=0;i<n*2;i++) seed[i]=Q();
+  gl.bindBuffer(gl.ARRAY_BUFFER,bIP);gl.bufferData(gl.ARRAY_BUFFER,new Int16Array(buf),gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,bIS);gl.bufferData(gl.ARRAY_BUFFER,seed,gl.STATIC_DRAW);
+  NI=n;
+}).catch(function(){ $('note').textContent='島のデータ (points.txt) を読み込めませんでした。同じフォルダに置いて開き直してください。'; });
+
+/* ---- 行列 ---- */
+function persp(fov,asp,n,f){var t=1/Math.tan(fov/2);return [t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0]}
+function look(e,c){
+  var z=[e[0]-c[0],e[1]-c[1],e[2]-c[2]],l=Math.hypot(z[0],z[1],z[2]);z=[z[0]/l,z[1]/l,z[2]/l];
+  var x=[z[2],0,-z[0]];l=Math.hypot(x[0],x[2]);x=[x[0]/l,0,x[2]/l];
+  var y=[z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2], z[0]*x[1]-z[1]*x[0]];
+  return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0,
+    -(x[0]*e[0]+x[1]*e[1]+x[2]*e[2]), -(y[0]*e[0]+y[1]*e[1]+y[2]*e[2]), -(z[0]*e[0]+z[1]*e[1]+z[2]*e[2]), 1];
+}
+function mul(a,b){var o=new Float32Array(16);for(var c=0;c<4;c++)for(var r=0;r<4;r++){
+  o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];}return o}
+
+var W=0,H=0;
+function resize(){
+  var d=Math.min(window.devicePixelRatio||1,2), w=Math.round(cv.clientWidth*d), h=Math.round(cv.clientHeight*d);
+  if(w!==W||h!==H){W=cv.width=w;H=cv.height=h;gl.viewport(0,0,W,H);}
+}
+
+/* ---- 入力: マイク + 長押し ---- */
+var analyser=null, tbuf=null, floor=0.004, peak=0.05, micOn=false;
+var held=false, holdStart=0, tapPulse=0;
+function micLevel(){
+  if(!analyser) return 0;
+  analyser.getFloatTimeDomainData(tbuf);
+  var s=0;for(var i=0;i<tbuf.length;i++) s+=tbuf[i]*tbuf[i];
+  var rms=Math.sqrt(s/tbuf.length);
+  floor+=(rms<floor?0.2:0.002)*(rms-floor);            /* 環境の静けさに自動で合わせる */
+  peak=Math.max(peak*0.9996, rms, floor*5+0.02);
+  var lo=floor*1.8+0.002;
+  return Math.max(0,Math.min(1,(rms-lo)/(peak-lo)));
+}
+function startMic(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) return Promise.reject(new Error('unsupported'));
+  return navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}).then(function(st){
+    var AC=window.AudioContext||window.webkitAudioContext, ac=new AC();
+    var src=ac.createMediaStreamSource(st); analyser=ac.createAnalyser(); analyser.fftSize=1024;
+    tbuf=new Float32Array(analyser.fftSize); src.connect(analyser); micOn=true;
+    if(ac.state==='suspended') ac.resume();
+  });
+}
+function down(){ if(!started) return; held=true; holdStart=performance.now(); }
+function up(){ if(!held) return; held=false; if(performance.now()-holdStart<200) tapPulse=1; }
+cv.addEventListener('pointerdown',function(e){e.preventDefault();down()});
+window.addEventListener('pointerup',up);window.addEventListener('pointercancel',up);
+window.addEventListener('keydown',function(e){ if(e.code==='Space'&&!e.repeat&&started){e.preventDefault();down();} });
+window.addEventListener('keyup',function(e){ if(e.code==='Space') up(); });
+
+/* ---- 状態 ---- */
+var started=false, gateK=1, mode='grow';       /* grow / fall / drift / return */
+var charge=0.28, grow=0.28, pulse=0, collapse=0, calm=0, agit=0, spin=0;
+var level=0, voiced=false, burstT=0, burstPeak=0, sharp=false, jolt=0;
+var kick=0, burst=0, flash=0, shake=0, full=0, orb=0.7, retP=0, retE=0, rspin=0;
+function sm(a,b,x){x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)}
+var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function hintText(){
+  if(mode==='grow')  return charge<0.5 ? '声を出しつづけると、島が育つ。黙ると、痩せていく。' : '鋭い音で、島は砕ける。育ちきっても、砕ける。';
+  if(mode==='fall')  return '砕ける。';
+  if(mode==='drift') return calm>0.05 ? 'そのまま、静かに。' : '声を出すほど、荒れる。還すのは沈黙だけ。';
+  return '還ってくる。声を出すと、また砕ける。';
+}
+var LABEL={grow:'育つ',fall:'砕ける',drift:'漂う','return':'還る'};
+var elState=$('state'),elHint=$('hint'),elFill=$('fill'),elName=$('mname'),elVoice=$('voice'),lastHint='',lastMode='';
+function shatter(){ mode='fall'; calm=0; full=0; retP=0; kick=1; flash=1; shake=1; }
+
+function step(dt,now){
+  /* 入力レベル */
+  var raw=micLevel();
+  if(held && now-holdStart>200) raw=Math.max(raw,0.75);
+  if(tapPulse>0){ raw=1; }
+  level+=(raw-level)*Math.min(1,dt*(raw>level?30:9));
+
+  /* 鋭い音 = 短い破裂（260ms 以内に立って消える） */
+  sharp=false;
+  if(tapPulse>0){ sharp=true; tapPulse=0; }
+  var v=level>0.22;
+  if(v&&!voiced){ burstT=now; burstPeak=0; }
+  if(v) burstPeak=Math.max(burstPeak,level);
+  if(!v&&voiced){ if(now-burstT<260 && burstPeak>0.55) sharp=true; }
+  voiced=v;
+  var sustained=voiced && now-burstT>260;
+
+  if(mode==='grow'){
+    if(sustained) charge+=dt*0.17*(0.5+level); else charge-=dt*0.045;
+    charge=Math.max(0.04,Math.min(1,charge));
+    full=charge>=0.995?full+dt:0;
+    if(sharp){ jolt=1.6; if(charge>0.22) shatter(); }
+    else if(full>2.2) shatter();                                   /* 育ちきると自ら砕ける */
+  }else if(mode==='fall'){
+    collapse=Math.min(1,collapse+dt/1.5);
+    if(collapse>=1) mode='drift';
+  }else if(mode==='drift'){
+    if(voiced) calm=Math.max(0,calm-dt*1.2); else calm=Math.min(1,calm+dt/4.5);   /* 沈黙 4.5 秒で還りはじめる */
+    if(sharp){ kick=0.55; flash=0.5; shake=0.6; }                                   /* 漂う間の鋭い音は、もう一度はじけさせる */
+    if(calm>=1){ mode='return'; retP=0; flash=0.55; kick=0.3; }                  /* 沈黙が満ちた瞬間、大きくひらく */
+  }else{
+    retP=Math.min(1,retP+dt/7.0);                                    /* 前半は大渦にひらき、後半で島へ巻き戻る */
+    collapse=1-sm(0.4,1.0,retP);
+    if((sharp || (sustained && level>0.3)) && retP<0.85){ shatter(); }          /* 還る途中の声は、また砕く */
+    if(retP>=1){ mode='grow'; retP=0; collapse=0; charge=0.34; calm=0; jolt=1.8; flash=0.7; shake=0.35; kick=0.12; }  /* 着地の衝撃 */
+  }
+  retE+=((mode==='return'?sm(0,0.28,retP)*(1-sm(0.5,0.93,retP)):0)-retE)*Math.min(1,dt*5);
+  rspin+=dt*(0.25+3.2*retE);
+  jolt=Math.max(0,jolt-dt*2.2);
+  kick*=Math.exp(-dt*2.1); burst+=(kick-burst)*Math.min(1,dt*16);
+  flash*=Math.exp(-dt*3.2); shake*=Math.exp(-dt*2.6);
+  grow+=(charge-grow)*Math.min(1,dt*3);
+  pulse+=((mode==='grow'?level:0)+jolt-pulse)*Math.min(1,dt*14);
+  agit+=((mode==='grow'?0:level)-agit)*Math.min(1,dt*5);
+  spin+=dt*(0.38+agit*2.8)*(collapse>0.02?1:0.2);
+
+  /* 表示 */
+  if(mode!==lastMode){ elState.textContent=LABEL[mode]; lastMode=mode;
+    elFill.className=(mode==='grow'||mode==='fall')?'fill':'fill calm';
+    elName.textContent=(mode==='grow'||mode==='fall')?'島':'静けさ'; }
+  var h=hintText(); if(h!==lastHint){ elHint.textContent=h; lastHint=h; }
+  var bar=mode==='grow'?charge:mode==='fall'?charge*(1-collapse):mode==='drift'?calm:retP;
+  elFill.style.width=(bar*100).toFixed(1)+'%';
+  elVoice.style.opacity=(0.25+0.75*level).toFixed(2);
+  elVoice.style.transform='scale('+(1+level*1.8).toFixed(2)+')';
+}
+
+/* ---- 描画 ---- */
+var t0=performance.now(), last=t0;
+function frame(now){
+  var dt=Math.min(0.05,(now-last)/1000); last=now; var t=(now-t0)/1000;
+  resize(); step(dt,now);
+  var c=collapse*collapse*(3-2*collapse), k=reduce?0.25:1;
+  orb+=dt*k*(0.05+0.30*c+0.55*agit*c+0.10*pulse+0.35*retE);
+  var rad=19+c*13-1.6*pulse*(1-c), asp=W/H;
+  if(asp<1) rad*=1.0+(1/asp-1)*0.75;
+  var trem=Math.max(0,(grow-0.75)*4)*0.06, sk=(shake*0.9+trem)*k;
+  var eye=[Math.cos(orb)*rad+(Math.random()-0.5)*sk, 3.6+c*5.2+(Math.random()-0.5)*sk, Math.sin(orb)*rad+(Math.random()-0.5)*sk];
+  var ctr=[(Math.random()-0.5)*sk*0.5, -0.6+c*3.8+3.5*retE-2.3*gateK+(Math.random()-0.5)*sk*0.5, 0];
+  gateK+=((started?0:1)-gateK)*Math.min(1,dt*1.6);
+  var vp=mul(persp(0.66+0.12*burst+0.24*retE-0.04*pulse*(1-c),asp,0.5,300),look(eye,ctr));
+
+  /* 残像: 育つ間は短く、漂う間は長い尾 */
+  var fade=reduce?1:Math.max(0.16, 0.6-0.4*c-0.15*pulse-0.2*retE);
+  var fl=flash*k;
+  gl.useProgram(pq);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  gl.bindBuffer(gl.ARRAY_BUFFER,bQ);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  gl.uniform4f(uQC,fl*0.22,fl*0.10,fl*0.26,fade);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+
+  gl.useProgram(pr);gl.blendFunc(gl.ONE,gl.ONE);
+  gl.uniformMatrix4fv(U.uVP,false,vp);
+  gl.uniform1f(U.uTime,t);gl.uniform1f(U.uGrow,grow);gl.uniform1f(U.uPulse,pulse);
+  gl.uniform1f(U.uCollapse,collapse);gl.uniform1f(U.uSpin,spin);gl.uniform1f(U.uAgit,agit);
+  gl.uniform1f(U.uBurst,burst);gl.uniform1f(U.uFlash,fl);gl.uniform1f(U.uRet,retE);gl.uniform1f(U.uRSpin,rspin);
+  gl.uniform1f(U.uPx,H*1.5);
+
+  gl.uniform1f(U.uDust,1);
+  gl.bindBuffer(gl.ARRAY_BUFFER,bDP);gl.enableVertexAttribArray(A.pos);gl.vertexAttribPointer(A.pos,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,bDS);gl.enableVertexAttribArray(A.seed);gl.vertexAttribPointer(A.seed,2,gl.FLOAT,false,0,0);
+  if(A.up>=0){gl.disableVertexAttribArray(A.up);gl.vertexAttrib1f(A.up,1);}
+  gl.drawArrays(gl.POINTS,0,ND);
+
+  if(NI){
+    gl.uniform1f(U.uDust,0);
+    gl.bindBuffer(gl.ARRAY_BUFFER,bIP);
+    gl.vertexAttribPointer(A.pos,3,gl.SHORT,true,8,0);
+    if(A.up>=0){gl.enableVertexAttribArray(A.up);gl.vertexAttribPointer(A.up,1,gl.SHORT,true,8,6);}
+    gl.bindBuffer(gl.ARRAY_BUFFER,bIS);gl.vertexAttribPointer(A.seed,2,gl.FLOAT,false,0,0);
+    gl.drawArrays(gl.POINTS,0,NI);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---- 入口 ---- */
+function begin(){ started=true; $('gate').hidden=true; $('hud').hidden=false; }
+$('bHold').addEventListener('click',begin);
+var HOLD='長押しが声、短く叩くと鋭い音の代わりになります。';
+/* 埋め込み表示ではマイクが禁止されている。使えない入口は最初から出さない */
+var embedded=false; try{ embedded=window.self!==window.top; }catch(e){ embedded=true; }
+var pol=document.featurePolicy||document.permissionsPolicy, micBlocked=false;
+try{ micBlocked=!!(pol&&pol.allowsFeature&&!pol.allowsFeature('microphone')); }catch(e){}
+if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) micBlocked=true;
+function holdOnly(msg){
+  $('bMic').hidden=true; $('bHold').textContent='始める'; $('bHold').className='main';
+  $('note').textContent=msg+HOLD;
+}
+if(micBlocked) holdOnly('このページではマイクを使えません。');
+function micHelp(err){
+  var n=(err&&err.name)||'';
+  if(embedded) return null;                                            /* 共有ページ内: 設定では直せない */
+  if(location.protocol==='file:') return 'ファイルを直接開くとマイクを使えない場合があります。同じフォルダの start.command から開いてください。';
+  if(n==='NotAllowedError'||n==='SecurityError') return 'マイクが許可されていません。アドレスバーのマイク設定と、Macの「システム設定 › プライバシーとセキュリティ › マイク」でこのブラウザを許可して、もう一度押してください。';
+  if(n==='NotFoundError'||n==='OverconstrainedError') return 'マイクが見つかりません。入力装置を確認して、もう一度押してください。';
+  if(n==='NotReadableError') return 'マイクを他のアプリが使用中です。閉じてから、もう一度押してください。';
+  return 'マイクを開始できませんでした（'+(n||'原因不明')+'）。';
+}
+$('bMic').addEventListener('click',function(){
+  var b=this; b.disabled=true; $('note').textContent='マイクの許可を待っています…';
+  startMic().then(begin).catch(function(err){
+    b.disabled=false;
+    var m=micHelp(err);
+    if(m===null) holdOnly('このページではマイクを使えません。'); else $('note').textContent=m+' マイクなしでも試せます：'+HOLD;
+  });
+});
+/* 確認用: 状態を外から読めるようにする */
+window.__vi={get:function(){return {mode:mode,charge:charge,collapse:collapse,calm:calm,level:level,NI:NI,retP:retP}}};
+})();
+</script>
+
+</body></html>
